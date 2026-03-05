@@ -54,10 +54,10 @@ if ($user_role == 'admin' || $user_role == 'president') {
     $can_edit = true;
 } else if ($user_role == 'department_head' && $user_department_id == $record['department_id']) {
     // DH can edit templates, review submissions, or add comments to rejections
-    if ($record['form_type'] == 'IPCR' && in_array($status, ['Distributed', 'For Review', 'Rejected'])) {
+    if ($record['form_type'] == 'IPCR' && in_array($status, ['Distributed', 'For Review', 'For Revision'])) {
         $can_edit = true;
     }
-    if ($record['form_type'] == 'IDP' && in_array($status, ['Pending', 'For Review', 'Rejected'])) {
+    if ($record['form_type'] == 'IDP' && in_array($status, ['Pending', 'For Review', 'For Completion Review', 'For Revision'])) {
         $can_edit = true;
     }
     // Allow DH to edit DPCRs as before
@@ -65,8 +65,8 @@ if ($user_role == 'admin' || $user_role == 'president') {
          $can_edit = true;
     }
 } else if ($user_role == 'regular_employee' && $user_id == $record['user_id']) {
-    // Employee can only edit their own IPCR if it was rejected
-    if ($record['form_type'] == 'IPCR' && $status == 'Rejected') {
+    // Employee can only edit their own IPCR if it was For Revision
+    if ($record['form_type'] == 'IPCR' && $status == 'For Revision') {
         $can_edit = true;
     }
      // Allow employees to edit their own drafts of other forms (maintains original logic)
@@ -105,7 +105,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $stmt = $conn->prepare($update_query);
             $stmt->bind_param("ssi", $updated_content_json, $new_status, $record_id);
         } elseif (isset($_POST['reject_ipcr'])) {
-            $new_status = 'Rejected';
+            $new_status = 'For Revision';
             $update_query = "UPDATE records SET content = ?, document_status = ?, date_submitted = NOW() WHERE id = ?";
             $stmt = $conn->prepare($update_query);
             $stmt->bind_param("ssi", $updated_content_json, $new_status, $record_id);
@@ -158,7 +158,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $stmt = $conn->prepare($update_query);
             $stmt->bind_param("sii", $new_status, $user_id, $record_id);
         } elseif (isset($_POST['reject_idp'])) {
-            $new_status = 'Rejected';
+            $new_status = 'For Revision';
             $update_query = "UPDATE records SET document_status = ?, reviewed_by = ?, date_reviewed = NOW() WHERE id = ?";
             $stmt = $conn->prepare($update_query);
             $stmt->bind_param("sii", $new_status, $user_id, $record_id);
@@ -373,11 +373,11 @@ switch ($record['form_type']) {
                 $is_employee = ($user_role == 'regular_employee');
                 $status = $record['document_status'];
 
-                // DH can edit MFOs if form is just distributed or was rejected back to them for template correction
-                $dh_can_edit_template = $is_dh && in_array($status, ['Distributed', 'Rejected', 'For Review']);
+                // DH can edit MFOs if form is just distributed or was For Revision back to them for template correction
+                $dh_can_edit_template = $is_dh && in_array($status, ['Distributed', 'For Revision', 'For Review']);
 
-                // Employee can edit their accomplishments and ratings if it was rejected
-                $employee_can_edit_submission = $is_employee && $status == 'Rejected';
+                // Employee can edit their accomplishments and ratings if it was For Revision
+                $employee_can_edit_submission = $is_employee && $status == 'For Revision';
                 
                 // DH can add their ratings and comments when it's submitted for their review
                 $dh_can_review = $is_dh && $status == 'For Review';
@@ -387,8 +387,8 @@ switch ($record['form_type']) {
                 $submission_disabled = !$employee_can_edit_submission; // Only employee can edit submission when allowed
                 $review_disabled = !$dh_can_review;
                 
-                // For Rejected status, employee submission fields are open
-                if ($status == 'Rejected' && $is_employee) {
+                // For For Revision status, employee submission fields are open
+                if ($status == 'For Revision' && $is_employee) {
                     $template_disabled = true;
                     $submission_disabled = false;
                     $review_disabled = true;
@@ -515,7 +515,7 @@ switch ($record['form_type']) {
                         <strong>Review Mode:</strong> 
                         <?php if ($status == 'Pending'): ?>
                             This is an initial submission. Review the objectives and "Accept" to allow the employee to start their progress, or "Reject" to request changes.
-                        <?php elseif ($status == 'For Review'): ?>
+                        <?php elseif ($status == 'For Review' || $status == 'For Completion Review'): ?>
                             This is a final submission. Review the accomplishments and "Approve" to finalize, or "Reject".
                         <?php else: ?>
                             View only.
@@ -544,7 +544,7 @@ switch ($record['form_type']) {
                                         <textarea class="form-control" readonly rows="4"><?php echo htmlspecialchars($entry['action_plan'] ?? ''); ?></textarea>
                                     </td>
                                     <td>
-                                        <input type="text" class="form-control" readonly value="<?php echo htmlspecialchars($entry['status'] ?? 'Not Started'); ?>">
+                                        <textarea class="form-control" readonly rows="4"><?php echo htmlspecialchars($entry['status'] ?? 'Not Started'); ?></textarea>
                                     </td>
                                 </tr>
                                 <?php endforeach; ?>
@@ -556,7 +556,7 @@ switch ($record['form_type']) {
                         <?php if ($user_role == 'department_head' && $status == 'Pending'): ?>
                             <button type="submit" name="reject_idp" class="btn btn-danger me-2" onclick="return confirm('Reject this initial IDP?');">Reject</button>
                             <button type="submit" name="accept_idp" class="btn btn-success" onclick="return confirm('Accept this IDP? The employee will be notified to start their progress.');">Accept Plan</button>
-                        <?php elseif ($user_role == 'department_head' && $status == 'For Review'): ?>
+                        <?php elseif ($user_role == 'department_head' && $status == 'For Completion Review'): ?>
                             <button type="submit" name="reject_idp" class="btn btn-danger me-2" onclick="return confirm('Reject this IDP submission?');">Reject</button>
                             <button type="submit" name="approve_idp" class="btn btn-success" onclick="return confirm('Approve this IDP?');">Approve</button>
                         <?php endif; ?>
@@ -572,6 +572,7 @@ switch ($record['form_type']) {
                 <!-- Hidden field for JSON content -->
                 <input type="hidden" name="content" id="form-content-json">
                 
+                <?php if ($record['form_type'] !== 'IDP'): // This block is not needed for IDP which has its own buttons ?>
                 <div class="d-flex justify-content-end mt-4">
                     <a href="view_record.php?id=<?php echo $record_id; ?>" class="btn btn-secondary me-2">Cancel</a>
                     
@@ -585,7 +586,7 @@ switch ($record['form_type']) {
                             </button>
                         <?php elseif ($employee_can_edit_submission): ?>
                              <button type="submit" name="resubmit_ipcr" class="btn btn-primary">
-                                <i class="bi bi-send"></i> Resubmit for Review
+                                <i class="bi bi-send"></i> Resubmit For Review
                             </button>
                         <?php elseif ($dh_can_edit_template): ?>
                             <button type="submit" name="update_template" class="btn btn-primary">
@@ -598,6 +599,7 @@ switch ($record['form_type']) {
                         <button type="submit" name="update_record" class="btn btn-primary">Update Record</button>
                     <?php endif; ?>
                 </div>
+                <?php endif; ?>
             </form>
         </div>
     </div>

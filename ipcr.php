@@ -41,7 +41,7 @@ $ipcr_history = [];
 
 if ($user_role == 'department_head') {
     // DH: Get all staff in their department to distribute forms to
-    $staff_query = "SELECT id, name FROM users WHERE department_id = ? AND role = 'regular_employee'";
+    $staff_query = "SELECT id, name FROM users WHERE department_id = ?";
     $staff_stmt = $conn->prepare($staff_query);
     $staff_stmt->bind_param("i", $user_department_id);
     $staff_stmt->execute();
@@ -51,8 +51,8 @@ if ($user_role == 'department_head') {
     }
 } 
 
-if ($user_role == 'regular_employee') {
-    // Employee: Get IPCRs sent by DH that need to be filled out
+if ($user_role == 'regular_employee' || $user_role == 'department_head') {
+    // Employee and DH: Get IPCRs sent by DH that need to be filled out
     $pending_query = "SELECT r.*, u.name as dh_name 
                       FROM records r 
                       JOIN users u ON r.created_by = u.id
@@ -71,8 +71,8 @@ if ($user_role == 'regular_employee') {
 // For Employees, this shows their own forms. For DH, it shows forms they've created/distributed.
 $history_query_sql = "";
 if ($user_role == 'department_head') {
-    // A DH sees all IPCRs they have created for their staff
-    $history_query_sql = "SELECT r.*, u.name as employee_name FROM records r JOIN users u ON r.user_id = u.id WHERE r.created_by = ? AND r.form_type = 'IPCR' ORDER BY r.date_created DESC";
+    // A DH sees their own IPCR history
+    $history_query_sql = "SELECT r.*, u.name as employee_name FROM records r JOIN users u ON r.user_id = u.id WHERE r.user_id = ? AND r.form_type = 'IPCR' ORDER BY r.date_submitted DESC";
     $history_stmt = $conn->prepare($history_query_sql);
     $history_stmt->bind_param("i", $user_id);
 } else {
@@ -87,13 +87,42 @@ while ($row = $history_result->fetch_assoc()) {
     $ipcr_history[] = $row;
 }
 
-// This query is no longer needed as it's replaced by the more specific history query above.
-// Get existing IPCR records for current user
-// $records_query = "SELECT * FROM records WHERE user_id = ? AND form_type = 'IPCR' ORDER BY date_submitted DESC";
-// $stmt = $conn->prepare($records_query);
-// $stmt->bind_param("i", $user_id);
-// $stmt->execute();
-// $records_result = $stmt->get_result();
+// --- Tab Activation Logic ---
+$create_distribute_tab_active = false;
+$pending_tab_active = false;
+$history_tab_active = false;
+
+// Determine default active tab
+if ($user_role == 'department_head') {
+    // If DH has pending IPCRs, make pending tab active, otherwise, create/distribute tab
+    if (count($pending_ipcr_for_employee) > 0) {
+        $pending_tab_active = true;
+    } else {
+        $create_distribute_tab_active = true;
+    }
+} elseif ($user_role == 'regular_employee') {
+    // If employee has pending IPCRs, make pending tab active, otherwise, history tab
+    if (count($pending_ipcr_for_employee) > 0) {
+        $pending_tab_active = true;
+    } else {
+        $history_tab_active = true;
+    }
+}
+
+// Override default if a specific tab is requested via GET
+if (isset($_GET['tab'])) {
+    $create_distribute_tab_active = false;
+    $pending_tab_active = false;
+    $history_tab_active = false;
+
+    if ($_GET['tab'] == 'create_distribute') {
+        $create_distribute_tab_active = true;
+    } elseif ($_GET['tab'] == 'pending') {
+        $pending_tab_active = true;
+    } elseif ($_GET['tab'] == 'history') {
+        $history_tab_active = true;
+    }
+}
 
 
 function getComputationTypes() {
@@ -101,6 +130,21 @@ function getComputationTypes() {
         'Type1' => 'Strategic (45%) and Core (55%)',
         'Type2' => 'Strategic (45%), Core (45%), and Support (10%)'
     ];
+}
+
+// Function to generate periods (Semi-annual)
+function generatePeriods() {
+    $current_year = date('Y');
+    $periods = [];
+    
+    // Generate semi-annual periods for the current year and the next year
+    for ($i = 0; $i < 2; $i++) {
+        $year = $current_year + $i;
+        $periods[] = "January-June $year";
+        $periods[] = "July-December $year";
+    }
+    
+    return $periods;
 }
 
 // --- NEW/MODIFIED: Initial setup for dynamic IPCR data ---
@@ -270,11 +314,12 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['distribute_ipcr'])) {
             <ul class="nav nav-tabs card-header-tabs">
                 <?php if ($user_role == 'department_head'): ?>
                     <li class="nav-item">
-                        <a class="nav-link active" href="#new-form" data-bs-toggle="tab">Create & Distribute IPCR</a>
+                        <a class="nav-link <?php echo $create_distribute_tab_active ? 'active' : ''; ?>" href="#new-form" data-bs-toggle="tab">Create & Distribute IPCR</a>
                     </li>
-                <?php elseif ($user_role == 'regular_employee'): ?>
+                <?php endif; ?>
+                <?php if ($user_role == 'department_head' || $user_role == 'regular_employee'): ?>
                     <li class="nav-item">
-                        <a class="nav-link active" href="#pending-forms" data-bs-toggle="tab">Pending IPCRs
+                        <a class="nav-link <?php echo $pending_tab_active ? 'active' : ''; ?>" href="#pending-forms" data-bs-toggle="tab">Pending IPCRs
                             <?php if (count($pending_ipcr_for_employee) > 0): ?>
                                 <span class="badge bg-danger ms-1"><?php echo count($pending_ipcr_for_employee); ?></span>
                             <?php endif; ?>
@@ -282,25 +327,23 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['distribute_ipcr'])) {
                     </li>
                 <?php endif; ?>
                 <li class="nav-item">
-                    <a class="nav-link <?php echo ($user_role == 'department_head') ? '' : 'active'; ?>" href="#history" data-bs-toggle="tab">IPCR History</a>
+                    <a class="nav-link <?php echo $history_tab_active ? 'active' : ''; ?>" href="#history" data-bs-toggle="tab">IPCR History</a>
                 </li>
             </ul>
         </div>
         <div class="card-body">
             <div class="tab-content">
                 <?php if ($user_role == 'department_head'): ?>
-                <div class="tab-pane fade show active" id="new-form">
+                <div class="tab-pane fade <?php echo $create_distribute_tab_active ? 'show active' : ''; ?>" id="new-form">
                     <form action="ipcr.php" method="POST" id="ipcr-form">
                         <div class="row">
                             <div class="col-md-6 mb-3">
                                 <label for="period" class="form-label">Evaluation Period</label>
                                 <select class="form-select" name="period" id="period" required>
                                     <option value="">Select Period</option>
-                                    <option value="Q1 <?php echo date('Y'); ?>">Q1 (January-March) <?php echo date('Y'); ?></option>
-                                    <option value="Q2 <?php echo date('Y'); ?>">Q2 (April-June) <?php echo date('Y'); ?></option>
-                                    <option value="Q3 <?php echo date('Y'); ?>">Q3 (July-September) <?php echo date('Y'); ?></option>
-                                    <option value="Q4 <?php echo date('Y'); ?>">Q4 (October-December) <?php echo date('Y'); ?></option>
-                                    <option value="Annual <?php echo date('Y'); ?>">Annual <?php echo date('Y'); ?></option>
+                                    <?php foreach (generatePeriods() as $p): ?>
+                                        <option value="<?php echo $p; ?>"><?php echo $p; ?></option>
+                                    <?php endforeach; ?>
                                 </select>
                             </div>
                             <div class="col-md-6 mb-3">
@@ -394,8 +437,8 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['distribute_ipcr'])) {
                 </div>
                 <?php endif; ?>
 
-                <?php if ($user_role == 'regular_employee'): ?>
-                <div class="tab-pane fade show active" id="pending-forms">
+                <?php if ($user_role == 'department_head' || $user_role == 'regular_employee'): ?>
+                <div class="tab-pane fade <?php echo $pending_tab_active ? 'show active' : ''; ?>" id="pending-forms">
                     <h5 class="mb-3">IPCR Forms to Fill Out</h5>
                     <div class="list-group">
                         <?php if (count($pending_ipcr_for_employee) > 0): ?>
@@ -415,14 +458,11 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['distribute_ipcr'])) {
                 </div>
                 <?php endif; ?>
 
-                <div class="tab-pane fade <?php echo ($user_role == 'department_head') ? '' : 'show active'; ?>" id="history">
+                <div class="tab-pane fade <?php echo $history_tab_active ? 'show active' : ''; ?>" id="history">
                     <div class="table-responsive">
                         <table class="table table-hover">
                              <thead>
                                 <tr>
-                                    <?php if ($user_role == 'department_head'): ?>
-                                    <th>Employee</th>
-                                    <?php endif; ?>
                                     <th>Period</th>
                                     <th>Status</th>
                                     <th>Date Updated</th>
@@ -433,9 +473,6 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['distribute_ipcr'])) {
                                 <?php if (count($ipcr_history) > 0): ?>
                                     <?php foreach ($ipcr_history as $record): ?>
                                     <tr>
-                                        <?php if ($user_role == 'department_head'): ?>
-                                            <td><?php echo htmlspecialchars($record['employee_name']); ?></td>
-                                        <?php endif; ?>
                                         <td><?php echo htmlspecialchars($record['period']); ?></td>
                                         <td>
                                             <?php 
@@ -443,7 +480,7 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['distribute_ipcr'])) {
                                             $badge_class = 'bg-secondary';
                                             if ($status === 'Pending' || $status === 'For Review') $badge_class = 'bg-warning text-dark';
                                             if ($status === 'Approved') $badge_class = 'bg-success';
-                                            if ($status === 'Rejected') $badge_class = 'bg-danger';
+                                            if ($status === 'For Revision') $badge_class = 'bg-danger';
                                             if ($status === 'Distributed') $badge_class = 'bg-info text-dark';
                                             ?>
                                             <span class="badge <?php echo $badge_class; ?>"><?php echo $status; ?></span>
@@ -453,22 +490,30 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['distribute_ipcr'])) {
                                             <a href="view_record.php?id=<?php echo $record['id']; ?>" class="btn btn-sm btn-outline-primary me-1"><i class="bi bi-eye"></i> View</a>
                                             <?php
                                             $can_edit = false;
-                                            if ($user_role == 'department_head' && in_array($record['document_status'], ['Distributed', 'For Review', 'Rejected'])) {
-                                                $can_edit = true;
-                                            } elseif ($user_role == 'regular_employee' && $record['document_status'] == 'Rejected' && $record['user_id'] == $user_id) {
+
+                                            // Check if user is a Dept Head AND the record does NOT belong to them
+                                            if ($user_role == 'department_head' && $record['user_id'] != $user_id) {
+                                                if (in_array($record['document_status'], ['Distributed', 'For Review', 'For Revision'])) {
+                                                    $can_edit = true;
+                                                }
+                                            } 
+                                            // Regular employees can only edit if For Revision and it IS their own record
+                                            elseif ($user_role == 'regular_employee' && $record['document_status'] == 'For Revision' && $record['user_id'] == $user_id) {
                                                 $can_edit = true;
                                             }
                                             ?>
+
                                             <?php if ($can_edit): ?>
-                                            <a href="edit_record.php?id=<?php echo $record['id']; ?>" class="btn btn-sm btn-outline-warning me-1"><i class="bi bi-pencil"></i> Edit</a>
+                                                <a href="edit_record.php?id=<?php echo $record['id']; ?>" class="btn btn-sm btn-outline-warning me-1"><i class="bi bi-pencil"></i> Edit</a>
                                             <?php endif; ?>
+
                                             <a href="print_record.php?id=<?php echo $record['id']; ?>" class="btn btn-sm btn-outline-info"><i class="bi bi-printer"></i> Print</a>
                                         </td>
                                     </tr>
                                     <?php endforeach; ?>
                                 <?php else: ?>
                                     <tr>
-                                        <td colspan="5" class="text-center">No IPCR records found</td>
+                                        <td colspan="4" class="text-center">No IPCR records found</td>
                                     </tr>
                                 <?php endif; ?>
                             </tbody>

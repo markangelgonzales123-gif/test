@@ -75,7 +75,7 @@ foreach ($all_ipcr_records as $record) {
 $status_counts = [
     'Pending' => 0,
     'Approved' => 0,
-    'Rejected' => 0,
+    'For Revision' => 0,
     'Draft' => 0,
     'Distributed' => 0,
     'For Review' => 0
@@ -206,7 +206,7 @@ $periods_result = $stmt->get_result();
                         <h6 class="text-muted mb-2">Pending Review</h6>
                         <h2 class="mb-0"><?php echo $status_counts['For Review']; ?></h2>
                         <?php if ($status_counts['For Review'] > 0): ?>
-                        <span class="badge bg-danger badge-new">Needs Action</span>
+                        <span class="badge bg-warning text-dark badge-new">Needs Action</span>
                         <?php endif; ?>
                     </div>
                 </div>
@@ -224,7 +224,7 @@ $periods_result = $stmt->get_result();
         <div class="card-header bg-white d-flex justify-content-between align-items-center">
             <h5 class="mb-0">Staff IPCR Records</h5>
             <?php if ($status_counts['For Review'] > 0): ?>
-            <span class="badge bg-danger"><?php echo $status_counts['For Review']; ?> Pending Review</span>
+            <span class="badge bg-warning text-dark"><?php echo $status_counts['For Review']; ?> Pending Review</span>
             <?php endif; ?>
         </div>
         <div class="card-body">
@@ -262,7 +262,7 @@ $periods_result = $stmt->get_result();
                             <option value="all" <?php echo ($filter_status == "all") ? "selected" : ""; ?>>All Status</option>
                             <option value="Pending" <?php echo ($filter_status == "Pending") ? "selected" : ""; ?>>Pending</option>
                             <option value="Approved" <?php echo ($filter_status == "Approved") ? "selected" : ""; ?>>Approved</option>
-                            <option value="Rejected" <?php echo ($filter_status == "Rejected") ? "selected" : ""; ?>>Rejected</option>
+                            <option value="For Revision" <?php echo ($filter_status == "For Revision") ? "selected" : ""; ?>>For Revision</option>
                         </select>
                     </div>
                     <div class="col-md-3 mb-2 d-flex align-items-end">
@@ -310,11 +310,21 @@ $periods_result = $stmt->get_result();
                                                 $current_time = time();
                                                 $is_new = ($current_time - $submitted_time) < 86400; // 24 hours in seconds
                                                 break;
-                                            case 'Rejected':
+                                            case 'For Review':
+                                                $status_badge = 'warning';
+                                                // Check if this is a recent submission (within the last 24 hours)
+                                                $submitted_time = strtotime($ipcr['date_submitted']);
+                                                $current_time = time();
+                                                $is_new = ($current_time - $submitted_time) < 86400; // 24 hours in seconds
+                                                break;
+                                            case 'For Revision':
                                                 $status_badge = 'danger';
                                                 break;
                                             case 'Draft':
                                                 $status_badge = 'secondary';
+                                                break;
+                                            case 'Distributed':
+                                                $status_badge = 'info';
                                                 break;
                                         }
                                         ?>
@@ -331,7 +341,13 @@ $periods_result = $stmt->get_result();
                                                 <i class="bi bi-eye"></i> View
                                             </a>
                                             <?php if ($ipcr['document_status'] == 'Pending'): ?>
-                                                <a href="review_record.php?id=<?php echo $ipcr['id']; ?>" class="btn btn-sm <?php echo $is_new ? 'btn-success pulse-button' : 'btn-outline-success'; ?>">
+                                                <a href="edit_record.php?id=<?php echo $ipcr['id']; ?>" class="btn btn-sm <?php echo $is_new ? 'btn-success pulse-button' : 'btn-outline-success'; ?>">
+                                                    <i class="bi bi-check-circle <?php echo $is_new ? 'pulse-icon' : ''; ?>"></i> 
+                                                    <?php echo $is_new ? '<strong>Review Now</strong>' : 'Review'; ?>
+                                                </a>
+                                            <?php endif; ?>
+                                            <?php if ($ipcr['document_status'] == 'For Review'): ?>
+                                                <a href="edit_record.php?id=<?php echo $ipcr['id']; ?>" class="btn btn-sm <?php echo $is_new ? 'btn-success pulse-button' : 'btn-outline-success'; ?>">
                                                     <i class="bi bi-check-circle <?php echo $is_new ? 'pulse-icon' : ''; ?>"></i> 
                                                     <?php echo $is_new ? '<strong>Review Now</strong>' : 'Review'; ?>
                                                 </a>

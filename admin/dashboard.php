@@ -39,11 +39,11 @@ while ($row = $result_records_by_type->fetch_assoc()) {
 }
 
 // Records by status
-$sql_records_by_status = "SELECT status, COUNT(*) as count FROM records GROUP BY status";
+$sql_records_by_status = "SELECT document_status, COUNT(*) as count FROM records GROUP BY document_status";
 $result_records_by_status = $conn->query($sql_records_by_status);
 $records_by_status = [];
 while ($row = $result_records_by_status->fetch_assoc()) {
-    $records_by_status[$row['status']] = $row['count'];
+    $records_by_status[$row['document_status']] = $row['count'];
 }
 
 // Recent users
@@ -247,7 +247,7 @@ while ($row = $result_recent_records->fetch_assoc()) {
                                     </thead>
                                     <tbody>
                                         <?php 
-                                        $statuses = ['Draft', 'Pending', 'Approved', 'Rejected'];
+                                        $statuses = ['Draft', 'Pending', 'Approved', 'For Revision'];
                                         foreach ($statuses as $status): 
                                             $count = isset($records_by_status[$status]) ? $records_by_status[$status] : 0;
                                             $percentage = $total_records > 0 ? round(($count / $total_records) * 100, 1) : 0;
@@ -257,7 +257,7 @@ while ($row = $result_recent_records->fetch_assoc()) {
                                                 case 'Draft': $bar_class = 'bg-secondary'; break;
                                                 case 'Pending': $bar_class = 'bg-warning'; break;
                                                 case 'Approved': $bar_class = 'bg-success'; break;
-                                                case 'Rejected': $bar_class = 'bg-danger'; break;
+                                                case 'For Revision': $bar_class = 'bg-danger'; break;
                                             }
                                         ?>
                                         <tr>
@@ -374,7 +374,7 @@ while ($row = $result_recent_records->fetch_assoc()) {
                                                         case 'Draft': $status_badge = 'secondary'; break;
                                                         case 'Approved': $status_badge = 'success'; break;
                                                         case 'Pending': $status_badge = 'warning'; break;
-                                                        case 'Rejected': $status_badge = 'danger'; break;
+                                                        case 'For Revision': $status_badge = 'danger'; break;
                                                     }
                                                     ?>
                                                     <span class="badge bg-<?php echo $status_badge; ?>">

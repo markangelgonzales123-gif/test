@@ -33,16 +33,14 @@ if ($user_role == 'regular_employee') {
     $params[] = $user_id;
     $types .= "i";
 } elseif ($user_role == 'department_head') {
-    // Department heads see their own records and records from their department
-    $sql = "SELECT r.*, u.name as employee_name 
-            FROM records r 
-            JOIN users u ON r.user_id = u.id 
-            WHERE r.user_id = ? OR (u.department_id = ? AND r.form_type IN ('IPCR', 'IDP'))
+    // Department heads see only their own records
+    $sql = "SELECT r.*, u.name as employee_name
+            FROM records r
+            JOIN users u ON r.user_id = u.id
+            WHERE r.user_id = ?
             ORDER BY r.date_submitted DESC, r.id DESC";
     $params[] = $user_id;
-    $params[] = $department_id;
-    $types .= "ii";
-} elseif ($user_role == 'president') {
+    $types .= "i";} elseif ($user_role == 'president') {
     // President sees all records
     $sql = "SELECT r.*, u.name as employee_name, d.name as department_name
             FROM records r 
@@ -220,7 +218,7 @@ unset($_SESSION['error_message']);
                         <option value="Draft" <?php echo ($filter_status == "Draft") ? "selected" : ""; ?>>Draft</option>
                         <option value="Pending" <?php echo ($filter_status == "Pending") ? "selected" : ""; ?>>Pending</option>
                         <option value="Approved" <?php echo ($filter_status == "Approved") ? "selected" : ""; ?>>Approved</option>
-                        <option value="Rejected" <?php echo ($filter_status == "Rejected") ? "selected" : ""; ?>>Rejected</option>
+                        <option value="For Revision" <?php echo ($filter_status == "For Revision") ? "selected" : ""; ?>>For Revision</option>
                     </select>
                 </div>
                 
@@ -321,7 +319,15 @@ unset($_SESSION['error_message']);
                                         $status_badge = 'warning';
                                         $status_icon = 'bi-hourglass-split';
                                         break;
-                                    case 'Rejected':
+                                    case 'For Review':
+                                        $status_badge = 'warning';
+                                        $status_icon = 'bi-file-earmark-arrow-down-fill';
+                                        break;
+                                    case 'Distributed':
+                                        $status_badge = 'info';
+                                        $status_icon = 'bi-file-earmark-arrow-up-fill';
+                                        break;
+                                    case 'For Revision':
                                         $status_badge = 'danger';
                                         $status_icon = 'bi-x-circle-fill';
                                         break;
@@ -363,7 +369,7 @@ unset($_SESSION['error_message']);
                                         <i class="bi bi-pencil"></i> Edit
                                     </a>
                                     <a href="submit_draft.php?id=<?php echo $record['id']; ?>" 
-                                       onclick="return confirm('Are you sure you want to submit this draft for review? You will not be able to edit it after submission.')"
+                                       onclick="return confirm('Are you sure you want to submit this draft For Review? You will not be able to edit it after submission.')"
                                        class="btn btn-sm btn-outline-success">
                                         <i class="bi bi-check-circle"></i> Submit
                                     </a>
