@@ -22,16 +22,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $error_message = "Name and email are required fields";
     } else {
         // Database connection
-        $host = "localhost";
-        $username = "root";
-        $password = "";
-        $database = "epms_db";
-        
-        $conn = new mysqli($host, $username, $password, $database);
-        
-        if ($conn->connect_error) {
-            die("Connection failed: " . $conn->connect_error);
-        }
+        require_once 'includes/db_connect.php';
         
         // Update user profile
         $user_id = $_SESSION['user_id'];
@@ -96,8 +87,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
             }
         }
-        
-        $conn->close();
     }
 }
 
@@ -110,16 +99,7 @@ $user_avatar = null;
 $department_name = "";
 
 // Database connection
-$host = "localhost";
-$username = "root";
-$password = "";
-$database = "epms_db";
-
-$conn = new mysqli($host, $username, $password, $database);
-
-if ($conn->connect_error) {
-    die("Connection failed: " . $conn->connect_error);
-}
+require_once 'includes/db_connect.php';
 
 // Get department name and user avatar
 $sql = "SELECT d.name, u.avatar FROM departments d JOIN users u ON d.id = u.department_id WHERE u.id = ?";
@@ -133,8 +113,6 @@ if ($result->num_rows > 0) {
     $department_name = $row['name'];
     $user_avatar = $row['avatar'];
 }
-
-$conn->close();
 
 // Format role for display
 $role_display = "";
@@ -176,7 +154,7 @@ if (isset($_SESSION['error_message'])) {
                         <?php if ($user_avatar): ?>
                             <img src="<?php echo htmlspecialchars($user_avatar); ?>" alt="avatar" class="profile-avatar">
                         <?php else: ?>
-                            <img src="images/default-avatar.jpg" alt="default avatar" class="profile-avatar">
+                            <img src="images/default-avatar.png" alt="default avatar" class="profile-avatar">
                         <?php endif; ?>
                         <div class="avatar-edit" data-bs-toggle="modal" data-bs-target="#changeAvatarModal">
                             <i class="bi bi-pencil-fill"></i>
@@ -319,4 +297,6 @@ if (isset($_SESSION['error_message'])) {
 <?php
 // Include footer
 include_once('includes/footer.php');
+
+$conn->close();
 ?> 

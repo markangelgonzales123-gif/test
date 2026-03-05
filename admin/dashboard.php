@@ -12,16 +12,7 @@ if (!isset($_SESSION['user_id']) || $_SESSION['user_role'] !== 'admin') {
 }
 
 // Database connection
-$host = "localhost";
-$username = "root";
-$password = "";
-$database = "epms_db";
-
-$conn = new mysqli($host, $username, $password, $database);
-
-if ($conn->connect_error) {
-    die("Connection failed: " . $conn->connect_error);
-}
+require_once '../includes/db_connect.php';
 
 // Get counts for dashboard
 // Total users
@@ -48,11 +39,11 @@ while ($row = $result_records_by_type->fetch_assoc()) {
 }
 
 // Records by status
-$sql_records_by_status = "SELECT status, COUNT(*) as count FROM records GROUP BY status";
+$sql_records_by_status = "SELECT document_status, COUNT(*) as count FROM records GROUP BY document_status";
 $result_records_by_status = $conn->query($sql_records_by_status);
 $records_by_status = [];
 while ($row = $result_records_by_status->fetch_assoc()) {
-    $records_by_status[$row['status']] = $row['count'];
+    $records_by_status[$row['document_status']] = $row['count'];
 }
 
 // Recent users
@@ -64,7 +55,7 @@ while ($row = $result_recent_users->fetch_assoc()) {
 }
 
 // Recent records
-$sql_recent_records = "SELECT r.id, r.form_type, r.period, r.status, r.date_submitted, u.name as user_name 
+$sql_recent_records = "SELECT r.id, r.form_type, r.period, r.document_status, r.date_submitted, u.name as user_name 
                       FROM records r 
                       JOIN users u ON r.user_id = u.id 
                       ORDER BY r.date_submitted DESC LIMIT 5";
@@ -74,7 +65,6 @@ while ($row = $result_recent_records->fetch_assoc()) {
     $recent_records[] = $row;
 }
 
-$conn->close();
 ?>
 
 <!DOCTYPE html>
@@ -257,7 +247,7 @@ $conn->close();
                                     </thead>
                                     <tbody>
                                         <?php 
-                                        $statuses = ['Draft', 'Pending', 'Approved', 'Rejected'];
+                                        $statuses = ['Draft', 'Pending', 'Approved', 'For Revision'];
                                         foreach ($statuses as $status): 
                                             $count = isset($records_by_status[$status]) ? $records_by_status[$status] : 0;
                                             $percentage = $total_records > 0 ? round(($count / $total_records) * 100, 1) : 0;
@@ -267,7 +257,7 @@ $conn->close();
                                                 case 'Draft': $bar_class = 'bg-secondary'; break;
                                                 case 'Pending': $bar_class = 'bg-warning'; break;
                                                 case 'Approved': $bar_class = 'bg-success'; break;
-                                                case 'Rejected': $bar_class = 'bg-danger'; break;
+                                                case 'For Revision': $bar_class = 'bg-danger'; break;
                                             }
                                         ?>
                                         <tr>
@@ -380,15 +370,15 @@ $conn->close();
                                                 <td>
                                                     <?php 
                                                     $status_badge = 'secondary';
-                                                    switch ($record['status']) {
+                                                    switch ($record['document_status']) {
                                                         case 'Draft': $status_badge = 'secondary'; break;
                                                         case 'Approved': $status_badge = 'success'; break;
                                                         case 'Pending': $status_badge = 'warning'; break;
-                                                        case 'Rejected': $status_badge = 'danger'; break;
+                                                        case 'For Revision': $status_badge = 'danger'; break;
                                                     }
                                                     ?>
                                                     <span class="badge bg-<?php echo $status_badge; ?>">
-                                                        <?php echo $record['status']; ?>
+                                                        <?php echo $record['document_status']; ?>
                                                     </span>
                                                 </td>
                                                 <td>

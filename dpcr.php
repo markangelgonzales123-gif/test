@@ -15,16 +15,7 @@ if (!isset($_SESSION['user_id']) || ($_SESSION['user_role'] != 'department_head'
 }
 
 // Database connection
-$host = "localhost";
-$username = "root";
-$password = "";
-$database = "epms_db";
-
-$conn = new mysqli($host, $username, $password, $database);
-
-if ($conn->connect_error) {
-    die("Connection failed: " . $conn->connect_error);
-}
+require_once 'includes/db_connect.php';
 
 // Get user info
 $user_id = $_SESSION['user_id'];
@@ -46,17 +37,16 @@ $stmt->close();
 $action = isset($_GET['action']) ? $_GET['action'] : 'view';
 $record_id = isset($_GET['id']) ? intval($_GET['id']) : 0;
 
-// Function to generate periods (Quarters)
+// Function to generate periods (Semi-annual)
 function generatePeriods() {
     $current_year = date('Y');
     $periods = [];
     
-    // Generate quarters for the current year and the next year
+    // Generate semi-annual periods for the current year and the next year
     for ($i = 0; $i < 2; $i++) {
         $year = $current_year + $i;
-        for ($q = 1; $q <= 4; $q++) {
-            $periods[] = "Q$q $year";
-        }
+        $periods[] = "January-June $year";
+        $periods[] = "July-December $year";
     }
     
     return $periods;
@@ -73,119 +63,159 @@ function getComputationTypes() {
 
 // Handle form submission (Commitment and Review)
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_dpcr'])) {
+
+    // Validate that a Performance Period is selected
+    $period = $_POST['period'] ?? '';
+    if (empty($period)) {
+        $_SESSION['error_message'] = "Please select a Performance Period before submitting.";
+        header("Location: " . $_SERVER['HTTP_REFERER']);
+        exit();
+    }
+
+    // --- START: FLAT VALIDATION ---
+    function validateDPCREntries_Flat($category, $post_data, &$error_message) {
+        $cat_lower = strtolower($category);
+        if (!isset($post_data[$cat_lower]) || !is_array($post_data[$cat_lower])) {
+            return true;
+        }
+
+        $has_at_least_one_complete_row = false;
+        foreach ($post_data[$cat_lower] as $index => $row_data) {
+            $major_output = trim($row_data['major_output'] ?? '');
+            $indicator_text = trim($row_data['success_indicators'] ?? '');
+            $accountable_text = trim($row_data['accountable'] ?? '');
+            
+            // Skip empty rows
+            if (empty($major_output) && empty($indicator_text) && empty($accountable_text)) {
+                continue;
+            }
+
+            if (empty($major_output) || empty($indicator_text) || empty($accountable_text)) {
+                $error_message = "In $category Functions, row #" . ($index + 1) . " is incomplete. Please fill 'Major Final Output', 'Success Indicator', and 'Accountable'.";
+                return false;
+            }
+            
+            $has_at_least_one_complete_row = true;
+        }
+
+        if (!$has_at_least_one_complete_row) {
+            $error_message = "You must have at least one complete entry for $category Functions.";
+            return false;
+        }
+
+        return true;
+    }
+
+    $validation_error = '';
+    $computation_type_val = $_POST['computation_type'] ?? 'Type1';
+
+    $redirect_url = 'dpcr.php?action=new';
+    if (!empty($_GET['id'])) {
+        $redirect_url = 'dpcr.php?action=edit&id=' . intval($_GET['id']);
+    }
+
+    if (!validateDPCREntries_Flat('Strategic', $_POST, $validation_error) || !validateDPCREntries_Flat('Core', $_POST, $validation_error)) {
+        $_SESSION['error_message'] = $validation_error;
+        header("Location: " . $redirect_url);
+        exit();
+    }
+    if ($computation_type_val === 'Type2' && !validateDPCREntries_Flat('Support', $_POST, $validation_error)) {
+        $_SESSION['error_message'] = $validation_error;
+        header("Location: " . $redirect_url);
+        exit();
+    }
+    // --- END: FLAT VALIDATION ---
     
     $period = $_POST['period'] ?? '';
-    $status = $_POST['status'] ?? 'Draft';
+    $status = $_POST['document_status'] ?? 'Draft';
     $computation_type = $_POST['computation_type'] ?? 'Type1';
     
-    // Handle date submission only if status is changing to Pending or date wasn't set for review
+    // Handle date submission
     $date_submitted = null;
     if ($status === 'Submitted' || $status === 'Pending') {
         $date_submitted = date('Y-m-d H:i:s');
     }
 
+    // --- START: FLAT DATA COLLECTION ---
+    $collectDpcrEntries_Flat = function($category, $post_data) {
+        $cat_lower = strtolower($category);
+        if (!isset($post_data[$cat_lower]) || !is_array($post_data[$cat_lower])) {
+            return [];
+        }
+
+        $entries = [];
+        foreach ($post_data[$cat_lower] as $row_data) {
+            $major_output = trim($row_data['major_output'] ?? '');
+            $indicator_text = trim($row_data['success_indicators'] ?? '');
+            
+            if (empty($major_output) && empty($indicator_text)) {
+                continue;
+            }
+
+            $q_rating = !empty($row_data['q_rating']) ? floatval($row_data['q_rating']) : null;
+            $e_rating = !empty($row_data['e_rating']) ? floatval($row_data['e_rating']) : null;
+            $t_rating = !empty($row_data['t_rating']) ? floatval($row_data['t_rating']) : null;
+            $a_rating = ($q_rating !== null && $e_rating !== null && $t_rating !== null) ? round(($q_rating + $e_rating + $t_rating) / 3, 2) : null;
+            
+            $entries[] = [
+                'major_output' => $major_output,
+                'success_indicators' => $indicator_text,
+                'budget' => !empty($row_data['budget']) ? floatval($row_data['budget']) : null,
+                'accountable' => trim($row_data['accountable'] ?? ''),
+                'actual_accomplishments' => trim($row_data['actual_accomplishments'] ?? ''),
+                'q_rating' => $q_rating,
+                'e_rating' => $e_rating,
+                't_rating' => $t_rating,
+                'a_rating' => $a_rating,
+                'remarks' => trim($row_data['remarks'] ?? '')
+            ];
+        }
+        return $entries;
+    };
+
+    $strategic_functions = $collectDpcrEntries_Flat('strategic', $_POST);
+    $core_functions = $collectDpcrEntries_Flat('core', $_POST);
+    $support_functions = ($computation_type === 'Type2') ? $collectDpcrEntries_Flat('support', $_POST) : [];
+
+    $dpcr_content_array = [
+        'computation_type' => $computation_type,
+        'strategic_functions' => $strategic_functions,
+        'core_functions' => $core_functions,
+        'support_functions' => $support_functions,
+    ];
+    $content_json = json_encode($dpcr_content_array, JSON_UNESCAPED_UNICODE);
+    // --- END: FLAT DATA COLLECTION ---
+
     $conn->begin_transaction();
     try {
-        
-        // 1. Insert/Update Record in 'records' table
         if ($record_id > 0) {
-            // Update existing record
-            $update_record = "UPDATE records SET 
-                             period = ?, 
-                             status = ?,
-                             date_submitted = ?,
-                             computation_type = ?
-                             WHERE id = ?";
+            $update_record = "UPDATE records SET period = ?, document_status = ?, date_submitted = ?, computation_type = ?, content = ? WHERE id = ?";
             $stmt = $conn->prepare($update_record);
-            $stmt->bind_param("ssssi", $period, $status, $date_submitted, $computation_type, $record_id);
-            $stmt->execute();
-            $stmt->close();
-            
-            // Delete existing entries to replace with new ones (full overwrite is safer)
-            $delete_entries = "DELETE FROM dpcr_entries WHERE record_id = ?";
-            $stmt_delete = $conn->prepare($delete_entries);
-            $stmt_delete->bind_param("i", $record_id);
-            $stmt_delete->execute();
-            $stmt_delete->close();
-
+            $stmt->bind_param("sssssi", $period, $status, $date_submitted, $computation_type, $content_json, $record_id);
         } else {
-            // Insert new record
             $form_type = 'DPCR';
-            $insert_record = "INSERT INTO records (user_id, form_type, period, status, date_submitted, computation_type) 
-                             VALUES (?, ?, ?, ?, ?, ?)";
+            $insert_record = "INSERT INTO records (user_id, form_type, period, document_status, date_submitted, computation_type, content) VALUES (?, ?, ?, ?, ?, ?, ?)";
             $stmt = $conn->prepare($insert_record);
-            $stmt->bind_param("isssss", $user_id, $form_type, $period, $status, $date_submitted, $computation_type);
-            $stmt->execute();
+            $stmt->bind_param("issssss", $user_id, $form_type, $period, $status, $date_submitted, $computation_type, $content_json);
+        }
+        $stmt->execute();
+        if ($record_id === 0) {
             $record_id = $conn->insert_id;
-            $stmt->close();
         }
-
-        // 2. Insert new entries (Commitment + Review data)
-        $insert_entry = "INSERT INTO dpcr_entries 
-                         (record_id, major_output, success_indicators, budget, accountable, category, 
-                          actual_accomplishments, q_rating, e_rating, t_rating, a_rating, remarks) 
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-        $stmt_insert_entry = $conn->prepare($insert_entry);
-
-        // Function to process and insert entries for a category
-        function processAndInsertEntries($conn, $stmt_insert_entry, $record_id, $category, $post_data) {
-            if (isset($post_data[strtolower($category) . '_major_output']) && is_array($post_data[strtolower($category) . '_major_output'])) {
-                $count = count($post_data[strtolower($category) . '_major_output']);
-                
-                for ($i = 0; $i < $count; $i++) {
-                    $major_output = $post_data[strtolower($category) . '_major_output'][$i] ?? '';
-                    if (empty($major_output)) continue;
-                    
-                    $success_indicators = $post_data[strtolower($category) . '_success_indicators'][$i] ?? '';
-                    $budget = !empty($post_data[strtolower($category) . '_budget'][$i]) ? floatval($post_data[strtolower($category) . '_budget'][$i]) : null;
-                    $accountable = $post_data[strtolower($category) . '_accountable'][$i] ?? '';
-
-                    // Review Fields
-                    $actual_accomplishments = $post_data[strtolower($category) . '_actual_accomplishments'][$i] ?? '';
-                    $q_rating = !empty($post_data[strtolower($category) . '_q_rating'][$i]) ? floatval($post_data[strtolower($category) . '_q_rating'][$i]) : null;
-                    $e_rating = !empty($post_data[strtolower($category) . '_e_rating'][$i]) ? floatval($post_data[strtolower($category) . '_e_rating'][$i]) : null;
-                    $t_rating = !empty($post_data[strtolower($category) . '_t_rating'][$i]) ? floatval($post_data[strtolower($category) . '_t_rating'][$i]) : null;
-                    
-                    // Auto-calculate A-rating
-                    $a_rating = ($q_rating !== null && $e_rating !== null && $t_rating !== null) ? round(($q_rating + $e_rating + $t_rating) / 3, 2) : null;
-                    $remarks = $post_data[strtolower($category) . '_remarks'][$i] ?? '';
-
-                    // Bind and execute
-                    // Types: int, str, str, dec, str, str, str, dec, dec, dec, dec, str
-                    // Note: 'd' for decimal (float), 's' for string (text/varchar)
-                    $stmt_insert_entry->bind_param("issss" . "sssddds", 
-                        $record_id, $major_output, $success_indicators, $budget, $accountable, $category,
-                        $actual_accomplishments, $q_rating, $e_rating, $t_rating, $a_rating, $remarks
-                    );
-                    $stmt_insert_entry->execute();
-                }
-            }
-        }
-        
-        processAndInsertEntries($conn, $stmt_insert_entry, $record_id, 'Strategic', $_POST);
-        processAndInsertEntries($conn, $stmt_insert_entry, $record_id, 'Core', $_POST);
-        
-        if ($computation_type === 'Type2') {
-            processAndInsertEntries($conn, $stmt_insert_entry, $record_id, 'Support', $_POST);
-        }
-        
-        $stmt_insert_entry->close();
+        $stmt->close();
         
         $conn->commit();
         
         $message = ($status === 'Submitted' || $status === 'Pending') ? 'DPCR submitted successfully!' : 'DPCR saved as draft!';
         $_SESSION['success_message'] = $message;
         
-        // This is the line that caused the error, but ob_start() fixes it.
         header("Location: dpcr.php?action=view&id=" . $record_id);
         exit();
         
     } catch (Exception $e) {
         $conn->rollback();
         $_SESSION['error_message'] = "Error: " . $e->getMessage();
-        // Redirect back to the form in edit mode
         $redirect_id = $record_id > 0 ? $record_id : '';
-        // This is another line that caused the error.
         header("Location: dpcr.php?action=edit&id=" . $redirect_id);
         exit();
     }
@@ -193,13 +223,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_dpcr'])) {
 
 // Load existing DPCR data if editing or viewing
 $dpcr_data = [];
-$strategic_entries = [];
-$core_entries = [];
-$support_entries = [];
+$strategic_functions = [];
+$core_functions = [];
+$support_functions = [];
+$is_legacy_data = false; // Flag to identify old, flat data structure
 
 if ($record_id > 0) {
     // Get record data
-    $record_query = "SELECT * FROM records WHERE id = ? AND form_type = 'DPCR'";
+    $record_query = "SELECT *, content FROM records WHERE id = ? AND form_type = 'DPCR'";
     $stmt = $conn->prepare($record_query);
     $stmt->bind_param("i", $record_id);
     $stmt->execute();
@@ -208,34 +239,51 @@ if ($record_id > 0) {
     if ($record_result->num_rows > 0) {
         $dpcr_data = $record_result->fetch_assoc();
         
+        // Decode the JSON content
+        $content_array = json_decode($dpcr_data['content'], true);
+        
+        if ($content_array === null) {
+             // Handle JSON decode error if necessary, default to empty arrays
+            $strategic_functions = [];
+            $core_functions = [];
+            $support_functions = [];
+            $dpcr_data['computation_type'] = 'Type1'; 
+        } else {
+            // Flatten nested data if found, or use flat data as is
+            $flatten_data = function($entries) {
+                if (empty($entries)) return [];
+                // Check if it's nested (has 'indicators' key)
+                if (isset($entries[0]['indicators'])) {
+                    $flat = [];
+                    foreach ($entries as $block) {
+                        $mfo = $block['major_output'] ?? '';
+                        foreach ($block['indicators'] as $ind) {
+                            $ind['major_output'] = $mfo;
+                            $flat[] = $ind;
+                        }
+                    }
+                    return $flat;
+                }
+                return $entries; // Already flat
+            };
+
+            $strategic_functions = $flatten_data($content_array['strategic_functions'] ?? []);
+            $core_functions = $flatten_data($content_array['core_functions'] ?? []);
+            $support_functions = $flatten_data($content_array['support_functions'] ?? []);
+            
+            $dpcr_data['computation_type'] = $content_array['computation_type'] ?? 'Type1';
+        }
+        
         // Check permissions and status
         if ($action === 'edit' && $dpcr_data['user_id'] != $user_id && $_SESSION['user_role'] !== 'admin') {
             $_SESSION['error_message'] = "You don't have permission to edit this DPCR!";
             header("Location: records.php");
             exit();
         }
-        if ($action === 'edit' && $dpcr_data['status'] !== 'Draft') {
+        if ($action === 'edit' && $dpcr_data['document_status'] !== 'Draft') {
             $_SESSION['error_message'] = "Only drafts can be edited!";
             header("Location: dpcr.php?action=view&id=" . $record_id);
             exit();
-        }
-        
-        // Get DPCR entries
-        $entries_query = "SELECT * FROM dpcr_entries WHERE record_id = ? ORDER BY id ASC";
-        $stmt = $conn->prepare($entries_query);
-        $stmt->bind_param("i", $record_id);
-        $stmt->execute();
-        $entries_result = $stmt->get_result();
-        
-        // Organize entries by category
-        while ($entry = $entries_result->fetch_assoc()) {
-            if ($entry['category'] === 'Strategic') {
-                $strategic_entries[] = $entry;
-            } elseif ($entry['category'] === 'Core') {
-                $core_entries[] = $entry;
-            } elseif ($entry['category'] === 'Support') {
-                $support_entries[] = $entry;
-            }
         }
     } else {
         // Record ID provided but not found or not DPCR for this department
@@ -252,34 +300,77 @@ if ($record_id === 0) {
 
 // Initialize default variables for display if not set (to prevent "Undefined variable" warnings)
 $period = $dpcr_data['period'] ?? '';
-$status = $dpcr_data['status'] ?? 'Draft';
+$status = $dpcr_data['document_status'] ?? 'Draft';
 $computation_type = $dpcr_data['computation_type'] ?? 'Type1';
+
+// --- Fetch Sent DPCR History ---
+$sent_dpcr_history = [];
+$history_query = "SELECT r.*, u.name as employee_name FROM records r JOIN users u ON r.user_id = u.id WHERE r.form_type = 'DPCR' AND r.user_id = ? ORDER BY r.date_created DESC";
+$history_stmt = $conn->prepare($history_query);
+$history_stmt->bind_param("i", $user_id);
+$history_stmt->execute();
+$history_result = $history_stmt->get_result();
+while ($row = $history_result->fetch_assoc()) {
+    $sent_dpcr_history[] = $row;
+}
+$history_stmt->close();
+
+
+// --- Tab Activation Logic ---
+$form_tab_active = false;
+$history_tab_active = false;
+
+// Determine active tab on page load
+// Prioritize 'new' or 'edit' actions for the form tab
+if ($action === 'new' || $action === 'edit' || (isset($_GET['id']) && !isset($_GET['tab']))) {
+    $form_tab_active = true;
+} elseif (isset($_GET['tab']) && $_GET['tab'] === 'history') { // Explicitly request history tab
+    $history_tab_active = true;
+} else {
+    // Default to history tab if no specific form action/ID and no 'tab' param explicitly set to form
+    $history_tab_active = true;
+}
+
 
 // Determine initial weights for display
 $strategic_weight_display = ($computation_type === 'Type2') ? '(45%)' : '(45%)';
 $core_weight_display = ($computation_type === 'Type2') ? '(45%)' : '(55%)';
 $support_display_style = ($computation_type === 'Type2') ? 'block' : 'none';
 
+// Helper for creating an empty row
+function get_empty_row() {
+    return [
+        'major_output' => '',
+        'success_indicators' => '',
+        'budget' => '',
+        'accountable' => '',
+        'actual_accomplishments' => '',
+        'q_rating' => '',
+        'e_rating' => '',
+        't_rating' => '',
+        'remarks' => ''
+    ];
+}
+
+
 // Ensure we have at least one empty entry for each category when creating/editing
 if ($action === 'new' || $action === 'edit') {
-    if (empty($strategic_entries)) {
-        $strategic_entries[] = ['major_output' => '', 'success_indicators' => '', 'budget' => '', 'accountable' => '', 'actual_accomplishments' => '', 'q_rating' => '', 'e_rating' => '', 't_rating' => '', 'remarks' => ''];
+    if (empty($strategic_functions)) {
+        $strategic_functions[] = get_empty_row();
     }
-    if (empty($core_entries)) {
-        $core_entries[] = ['major_output' => '', 'success_indicators' => '', 'budget' => '', 'accountable' => '', 'actual_accomplishments' => '', 'q_rating' => '', 'e_rating' => '', 't_rating' => '', 'remarks' => ''];
+    if (empty($core_functions)) {
+        $core_functions[] = get_empty_row();
     }
-    // Only add default empty entry for Support if Type2 is the current type, or if we loaded data
-    if (empty($support_entries) && $computation_type === 'Type2') {
-         $support_entries[] = ['major_output' => '', 'success_indicators' => '', 'budget' => '', 'accountable' => '', 'actual_accomplishments' => '', 'q_rating' => '', 'e_rating' => '', 't_rating' => '', 'remarks' => ''];
+    if (empty($support_functions) && $computation_type === 'Type2') {
+         $support_functions[] = get_empty_row();
     }
 }
 
 
 // Override defaults for new record
 if ($action === 'new') {
-    // Default period to the current Q and Year + 1 year, e.g., Q4 2025
     $periods = generatePeriods();
-    $period = $periods[0] ?? date('Y') . '-' . (date('Y') + 1);
+    $period = $periods[0] ?? date('Y') . ' Semester 1'; // Updated default
     $status = 'Draft';
     $computation_type = 'Type1';
     
@@ -297,97 +388,91 @@ $error_message = $_SESSION['error_message'] ?? '';
 unset($_SESSION['success_message']);
 unset($_SESSION['error_message']);
 
-// Function to generate the HTML for a single entry row
-function generateEntryHtml($entry, $category, $action) {
+// --- NEW RENDERING FUNCTIONS ---
+
+/**
+ * Generates the HTML for a single DPCR row (MFO + Success Indicator + Review).
+ */
+function generateRowHtml($entry, $category, $index, $action) {
     $cat_prefix = strtolower($category);
     $is_view = $action === 'view';
-    
-    // Check if review fields are populated to determine if review should be visible in view mode
+    $name_prefix = "{$cat_prefix}[{$index}]";
+
     $has_review_data = !empty($entry['actual_accomplishments']) || !empty($entry['q_rating']) || !empty($entry['e_rating']) || !empty($entry['t_rating']) || !empty($entry['remarks']);
-    
-    // Determine visibility of review section. Always show in edit/new, show in view if data exists.
     $show_review = !$is_view || $has_review_data;
 
-    $html = '<div class="row g-2 mb-4 p-3 border rounded shadow-sm ' . $cat_prefix . '-entry">';
-    
-    // ---------------------- Commitment Phase (Always Visible) ----------------------
-    $html .= '<div class="col-md-3"><label class="form-label fw-bold">Major Final Output</label>';
-    $html .= $is_view ? nl2br(htmlspecialchars($entry['major_output'])) : '<textarea class="form-control" name="' . $cat_prefix . '_major_output[]" rows="3" required>' . htmlspecialchars($entry['major_output'] ?? '') . '</textarea>';
+    $html = '<div class="dpcr-row card card-body mb-4 shadow-sm border-start border-primary border-3">';
+    $html .= '<div class="row g-3">';
+
+    // --- Commitment Fields ---
+    $html .= '<div class="col-md-12">';
+    $html .= '<label class="form-label fw-bold text-primary">Major Final Output</label>';
+    $html .= $is_view ? '<h5>' . nl2br(htmlspecialchars($entry['major_output'] ?? '')) . '</h5>' : '<textarea class="form-control" name="' . $name_prefix . '[major_output]" rows="2" required>' . htmlspecialchars($entry['major_output'] ?? '') . '</textarea>';
     $html .= '</div>';
 
-    $html .= '<div class="col-md-3"><label class="form-label fw-bold">Success Indicators</label>';
-    $html .= $is_view ? nl2br(htmlspecialchars($entry['success_indicators'])) : '<textarea class="form-control" name="' . $cat_prefix . '_success_indicators[]" rows="3" required>' . htmlspecialchars($entry['success_indicators'] ?? '') . '</textarea>';
+    $html .= '<div class="col-md-6">';
+    $html .= '<label class="form-label">Success Indicator</label>';
+    $html .= $is_view ? nl2br(htmlspecialchars($entry['success_indicators'] ?? '')) : '<textarea class="form-control" name="' . $name_prefix . '[success_indicators]" rows="2" required>' . htmlspecialchars($entry['success_indicators'] ?? '') . '</textarea>';
     $html .= '</div>';
     
-    $html .= '<div class="col-md-2"><label class="form-label fw-bold">Budget</label>';
-    $budget_display = $entry['budget'] ? number_format($entry['budget'], 2) : 'N/A';
-    $html .= $is_view ? $budget_display : '<input type="number" class="form-control" name="' . $cat_prefix . '_budget[]" step="1" value="' . htmlspecialchars($entry['budget'] ?? '') . '">';
-    $html .= '</div>';
-    
-    $html .= '<div class="col-md-3"><label class="form-label fw-bold">Accountable Person/Office</label>';
-    $html .= $is_view ? htmlspecialchars($entry['accountable']) : '<input type="text" class="form-control" name="' . $cat_prefix . '_accountable[]" value="' . htmlspecialchars($entry['accountable'] ?? '') . '" required>';
+    $html .= '<div class="col-md-2">';
+    $html .= '<label class="form-label">Budget</label>';
+    $budget_display = isset($entry['budget']) && is_numeric($entry['budget']) ? number_format((float)$entry['budget'], 2) : 'N/A';
+    $html .= $is_view ? '<div class="form-control-plaintext">' . $budget_display . '</div>' : '<input type="number" class="form-control" name="' . $name_prefix . '[budget]" step="1" value="' . htmlspecialchars($entry['budget'] ?? '') . '">';
     $html .= '</div>';
 
-    $html .= '<div class="col-md-1 d-flex align-items-end">';
+    $html .= '<div class="col-md-3">';
+    $html .= '<label class="form-label">Accountable</label>';
+    $html .= $is_view ? '<div class="form-control-plaintext">' . htmlspecialchars($entry['accountable'] ?? '') . '</div>' : '<input type="text" class="form-control" name="' . $name_prefix . '[accountable]" value="' . htmlspecialchars($entry['accountable'] ?? '') . '" required>';
+    $html .= '</div>';
+    
     if (!$is_view) {
-        $html .= '<button type="button" class="btn btn-danger btn-sm d-block w-100 remove-entry"><i class="bi bi-trash"></i> Remove</button>';
+        $html .= '<div class="col-md-1 d-flex align-items-end"><button type="button" class="btn btn-danger btn-sm w-100 remove-dpcr-row"><i class="bi bi-trash"></i></button></div>';
     }
-    $html .= '</div>';
-    
-    // ---------------------- Review Phase (Visibility Controlled) ----------------------
+
+    // --- Review Fields ---
     if ($show_review) {
-        $html .= '<div class="col-12"><hr class="my-2"></div>';
-        $html .= '<div class="col-md-6"><label class="form-label fw-bold text-success">Actual Accomplishments</label>';
-        $html .= $is_view ? nl2br(htmlspecialchars($entry['actual_accomplishments'] ?? '')) : '<textarea class="form-control" name="' . $cat_prefix . '_actual_accomplishments[]" rows="3">' . htmlspecialchars($entry['actual_accomplishments'] ?? '') . '</textarea>';
+        $html .= '<div class="col-12"><hr class="my-1"></div>';
+        $html .= '<div class="col-md-6"><label class="form-label text-success fw-bold">Actual Accomplishments</label>';
+        $html .= $is_view ? nl2br(htmlspecialchars($entry['actual_accomplishments'] ?? '')) : '<textarea class="form-control" name="' . $name_prefix . '[actual_accomplishments]" rows="2">' . htmlspecialchars($entry['actual_accomplishments'] ?? '') . '</textarea>';
         $html .= '</div>';
 
-        $html .= '<div class="col-md-3"><label class="form-label fw-bold text-success">Ratings (Q/E/T)</label>';
-        $html .= '<div class="input-group">';
+        $html .= '<div class="col-md-2"><label class="form-label text-success fw-bold">Ratings (Q/E/T)</label><div class="input-group">';
         if ($is_view) {
             $html .= '<span class="form-control text-center">Q: <strong>' . htmlspecialchars($entry['q_rating'] ?? '-') . '</strong></span>';
             $html .= '<span class="form-control text-center">E: <strong>' . htmlspecialchars($entry['e_rating'] ?? '-') . '</strong></span>';
             $html .= '<span class="form-control text-center">T: <strong>' . htmlspecialchars($entry['t_rating'] ?? '-') . '</strong></span>';
         } else {
-            $html .= '<input type="number" class="form-control" name="' . $cat_prefix . '_q_rating[]" placeholder="Q" step="1" min="1" max="5" value="' . htmlspecialchars($entry['q_rating'] ?? '') . '">';
-            $html .= '<input type="number" class="form-control" name="' . $cat_prefix . '_e_rating[]" placeholder="E" step="1" min="1" max="5" value="' . htmlspecialchars($entry['e_rating'] ?? '') . '">';
-            $html .= '<input type="number" class="form-control" name="' . $cat_prefix . '_t_rating[]" placeholder="T" step="1" min="1" max="5" value="' . htmlspecialchars($entry['t_rating'] ?? '') . '">';
+            $html .= '<input type="number" class="form-control" name="' . $name_prefix . '[q_rating]" placeholder="Q" step="1" min="1" max="5" value="' . htmlspecialchars($entry['q_rating'] ?? '') . '">';
+            $html .= '<input type="number" class="form-control" name="' . $name_prefix . '[e_rating]" placeholder="E" step="1" min="1" max="5" value="' . htmlspecialchars($entry['e_rating'] ?? '') . '">';
+            $html .= '<input type="number" class="form-control" name="' . $name_prefix . '[t_rating]" placeholder="T" step="1" min="1" max="5" value="' . htmlspecialchars($entry['t_rating'] ?? '') . '">';
         }
         $html .= '</div>';
-        
         if ($is_view) {
              $html .= '<div class="mt-1 text-center bg-light border p-1">Average (A): <strong>' . htmlspecialchars($entry['a_rating'] ?? '-') . '</strong></div>';
         }
-
         $html .= '</div>';
 
-        $html .= '<div class="col-md-3"><label class="form-label fw-bold text-success">Remarks</label>';
-        $html .= $is_view ? nl2br(htmlspecialchars($entry['remarks'] ?? '')) : '<textarea class="form-control" name="' . $cat_prefix . '_remarks[]" rows="3">' . htmlspecialchars($entry['remarks'] ?? '') . '</textarea>';
+        $html .= '<div class="col-md-4"><label class="form-label text-success fw-bold">Remarks</label>';
+        $html .= $is_view ? nl2br(htmlspecialchars($entry['remarks'] ?? '')) : '<textarea class="form-control" name="' . $name_prefix . '[remarks]" rows="2">' . htmlspecialchars($entry['remarks'] ?? '') . '</textarea>';
         $html .= '</div>';
     }
     
-    $html .= '</div>';
+    $html .= '</div></div>'; // end .row and .dpcr-row
     return $html;
 }
+
 
 ?>
 
 <div class="container-fluid py-4">
     <div class="d-flex justify-content-between align-items-center mb-4">
-        <h1 class="h3 mb-0">
-            <?php 
-            if ($action === 'new') echo 'Create New DPCR';
-            else if ($action === 'edit') echo 'Edit DPCR';
-            else echo 'View DPCR';
-            ?>
-        </h1>
+        <h1 class="h3 mb-0">Department Performance Commitment and Review</h1>
         <div>
-            <a href="records.php" class="btn btn-sm btn-outline-secondary">
-                <i class="bi bi-arrow-left"></i> Back to Records
+            <?php if ($action === 'view' && $record_id > 0 && isset($dpcr_data['document_status']) && $dpcr_data['document_status'] === 'Approved'): ?>
+            <a href="print_record.php?id=<?php echo $record_id; ?>" class="btn btn-sm btn-primary">
+                <i class="bi bi-printer"></i> Print DPCR
             </a>
-            <?php if ($action === 'view' && $record_id > 0): ?>
-                <a href="print_record.php?id=<?php echo $record_id; ?>" class="btn btn-sm btn-primary">
-                    <i class="bi bi-printer"></i> Print DPCR
-                </a>
             <?php endif; ?>
         </div>
     </div>
@@ -408,144 +493,218 @@ function generateEntryHtml($entry, $category, $action) {
     
     <div class="card shadow">
         <div class="card-header bg-white">
-            <h5 class="mb-0">Department Performance Commitment and Review (DPCR)</h5>
+            <ul class="nav nav-tabs card-header-tabs">
+                <li class="nav-item">
+                    <a class="nav-link <?php echo $form_tab_active ? 'active' : ''; ?>" href="#dpcr-form-tab" data-bs-toggle="tab">
+                        <?php 
+                        if ($action === 'new') echo 'Create New DPCR';
+                        else if ($action === 'edit') echo 'Edit DPCR';
+                        else echo 'View DPCR';
+                        ?>
+                    </a>
+                </li>
+                <li class="nav-item">
+                    <a class="nav-link <?php echo $history_tab_active ? 'active' : ''; ?>" href="#dpcr-history-tab" data-bs-toggle="tab">Sent DPCR History</a>
+                </li>
+            </ul>
         </div>
         <div class="card-body">
-            <?php if ($action === 'new' && $record_id === 0): ?>
-                <form method="post" action="dpcr.php" id="dpcrForm">
-            <?php elseif (($action === 'edit' || $action === 'view') && $record_id > 0): ?>
-                <form method="post" action="dpcr.php?id=<?php echo $record_id; ?>" id="dpcrForm">
-            <?php else: ?>
-                <div class="text-center py-5">
-                    <p class="lead">No DPCR found for the current department for the current period or request.</p>
-                    <a href="dpcr.php?action=new" class="btn btn-lg btn-success">
-                        <i class="bi bi-plus-circle"></i> Create New DPCR
-                    </a>
-                </div>
-            </form>
-            <?php 
-            // End output buffering and flush the content for this block only
-            ob_end_flush(); 
-            include_once('includes/footer.php'); return; endif; ?>
-
-
-                <div class="row mb-4 bg-light p-3 border rounded">
-                    <div class="col-md-4">
-                        <label for="department" class="form-label fw-bold">Department</label>
-                        <input type="text" class="form-control" id="department" value="<?php echo htmlspecialchars($department['name'] ?? ''); ?>" readonly>
-                    </div>
-                    <div class="col-md-4">
-                        <label for="head" class="form-label fw-bold">Department Head</label>
-                        <input type="text" class="form-control" id="head" value="<?php echo htmlspecialchars($department['head_name'] ?? ''); ?>" readonly>
-                    </div>
-                    <div class="col-md-4">
-                        <label for="period" class="form-label fw-bold">Performance Period</label>
-                        <?php if ($action === 'view'): ?>
-                            <input type="text" class="form-control" value="<?php echo htmlspecialchars($period); ?>" readonly>
-                            <input type="hidden" name="period" value="<?php echo htmlspecialchars($period); ?>">
-                        <?php else: ?>
-                            <select class="form-select" id="period" name="period" required>
-                                <option value="">-- Select Period --</option>
-                                <?php foreach (generatePeriods() as $p): ?>
-                                    <option value="<?php echo $p; ?>" <?php echo ($period === $p) ? 'selected' : ''; ?>>
-                                        <?php echo $p; ?>
-                                    </option>
-                                <?php endforeach; ?>
-                            </select>
+            <div class="tab-content">
+                <!-- DPCR Form Tab Pane -->
+                <div class="tab-pane fade <?php echo $form_tab_active ? 'show active' : ''; ?>" id="dpcr-form-tab">
+                    <?php if (($action === 'new' && $record_id === 0) || ($action === 'edit' && $record_id > 0) || ($action === 'view' && $record_id > 0)): // If it's a valid action to show form/view content ?>
+                        <?php if ($action === 'new' || $action === 'edit'): // Only open <form> tag for new/edit actions ?>
+                            <form method="post" action="dpcr.php<?php echo $record_id > 0 ? '?id=' . $record_id : ''; ?>" id="dpcrForm">
                         <?php endif; ?>
-                    </div>
-                    <div class="col-12 mt-3">
-                        <span class="badge bg-primary fs-6 p-2">Current Status: <?php echo htmlspecialchars($status); ?></span>
-                    </div>
-                </div>
 
-                <div class="mb-4">
-                    <label for="computation_type" class="form-label fw-bold">DPCR Weight Distribution</label>
-                    <?php if ($action === 'view'): ?>
-                        <input type="text" class="form-control" value="<?php echo getComputationTypes()[$computation_type] ?? 'Type 1 Default'; ?>" readonly>
-                        <input type="hidden" name="computation_type" value="<?php echo htmlspecialchars($computation_type); ?>">
-                    <?php else: ?>
-                        <select class="form-select" name="computation_type" id="computation_type" required>
-                            <?php
-                            $computation_types_list = getComputationTypes();
-                            foreach ($computation_types_list as $type => $description) {
-                                $selected = ($computation_type === $type) ? 'selected' : '';
-                                echo "<option value=\"$type\" $selected>$description</option>";
-                            }
-                            ?>
-                        </select>
-                        <div class="form-text">Changing this affects which sections are required/visible.</div>
+                        <!-- Department Info & Period -->
+                        <div class="row mb-4 bg-light p-3 border rounded">
+                            <div class="col-md-4">
+                                <label for="department" class="form-label fw-bold">Department</label>
+                                <input type="text" class="form-control" id="department" value="<?php echo htmlspecialchars($department['name'] ?? ''); ?>" readonly>
+                            </div>
+                            <div class="col-md-4">
+                                <label for="head" class="form-label fw-bold">Department Head</label>
+                                <input type="text" class="form-control" id="head" value="<?php echo htmlspecialchars($department['head_name'] ?? ''); ?>" readonly>
+                            </div>
+                            <div class="col-md-4">
+                                <label for="period" class="form-label fw-bold">Performance Period</label>
+                                <?php if ($action === 'view'): ?>
+                                    <input type="text" class="form-control" value="<?php echo htmlspecialchars($period); ?>" readonly>
+                                    <input type="hidden" name="period" value="<?php echo htmlspecialchars($period); ?>">
+                                <?php else: ?>
+                                    <select class="form-select" id="period" name="period" required>
+                                        <option value="">-- Select Period --</option>
+                                        <?php foreach (generatePeriods() as $p): ?>
+                                            <option value="<?php echo $p; ?>" <?php echo ($period === $p) ? 'selected' : ''; ?>>
+                                                <?php echo $p; ?>
+                                            </option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                <?php endif; ?>
+                            </div>
+                            <div class="col-12 mt-3">
+                                <span class="badge bg-primary fs-6 p-2">Current Status: <?php echo htmlspecialchars($status); ?></span>
+                                <?php if ($is_legacy_data): ?>
+                                    <span class="badge bg-warning text-dark fs-6 p-2">Legacy View</span>
+                                <?php endif; ?>
+                            </div>
+                        </div>
+
+                        <!-- Computation Type -->
+                        <div class="mb-4">
+                            <label for="computation_type" class="form-label fw-bold">DPCR Weight Distribution</label>
+                            <?php if ($action === 'view'): ?>
+                                <input type="text" class="form-control" value="<?php echo getComputationTypes()[$computation_type] ?? 'Type 1 Default'; ?>" readonly>
+                                <input type="hidden" name="computation_type" value="<?php echo htmlspecialchars($computation_type); ?>">
+                            <?php else: ?>
+                                <select class="form-select" name="computation_type" id="computation_type" required>
+                                    <?php
+                                    $computation_types_list = getComputationTypes();
+                                    foreach ($computation_types_list as $type => $description) {
+                                        $selected = ($computation_type === $type) ? 'selected' : '';
+                                        echo "<option value=\"$type\" $selected>$description</option>";
+                                    }
+                                    ?>
+                                </select>
+                                <div class="form-text">Changing this affects which sections are required/visible.</div>
+                            <?php endif; ?>
+                        </div>
+                        
+                        <!-- Strategic Functions Section -->
+                        <h4 class="mt-4 text-primary">
+                            I. Strategic Functions 
+                            <span id="strategic_weight" class="float-end"><?php echo $strategic_weight_display; ?></span>
+                        </h4>
+                        <div id="strategic_functions_container">
+                            <?php foreach ($strategic_functions as $index => $entry): ?>
+                                <?php echo generateRowHtml($entry, 'Strategic', $index, $action); ?>
+                            <?php endforeach; ?>
+                        </div>
+                        <?php if ($action === 'new' || $action === 'edit'): ?>
+                        <button type="button" class="btn btn-sm btn-success mb-4" id="add_strategic_row">
+                            <i class="bi bi-plus-circle"></i> Add Strategic Row
+                        </button>
+                        <?php endif; ?>
+
+                        <!-- Core Functions Section -->
+                        <h4 class="mt-4 text-primary">
+                            II. Core Functions 
+                            <span id="core_weight" class="float-end"><?php echo $core_weight_display; ?></span>
+                        </h4>
+                        <div id="core_functions_container">
+                             <?php foreach ($core_functions as $index => $entry): ?>
+                                <?php echo generateRowHtml($entry, 'Core', $index, $action); ?>
+                            <?php endforeach; ?>
+                        </div>
+                        <?php if ($action === 'new' || $action === 'edit'): ?>
+                        <button type="button" class="btn btn-sm btn-success mb-4" id="add_core_row">
+                            <i class="bi bi-plus-circle"></i> Add Core Row
+                        </button>
+                        <?php endif; ?>
+                        
+                        <!-- Support Functions Section -->
+                        <div id="support_section" style="display: <?php echo $support_display_style; ?>;">
+                            <h4 class="mt-4 text-primary" id="support_title">
+                                III. Support Functions <span class="float-end">(10%)</span>
+                            </h4>
+                            <div id="support_functions_container">
+                                <?php 
+                                if ($computation_type === 'Type2' || !empty($support_functions)):
+                                    foreach ($support_functions as $index => $entry): 
+                                        echo generateRowHtml($entry, 'Support', $index, $action); 
+                                    endforeach;
+                                endif;
+                                ?>
+                            </div>
+                            <?php if ($action === 'new' || $action === 'edit'): ?>
+                            <button type="button" class="btn btn-sm btn-info mb-4" id="add_support_row">
+                                <i class="bi bi-plus-circle"></i> Add Support Row
+                            </button>
+                            <?php endif; ?>
+                        </div>
+                        
+                        <!-- Form Action Buttons -->
+                        <?php if ($action === 'new' || $action === 'edit'): ?>
+                        <div class="d-flex justify-content-between mt-4 border-top pt-3">
+                            <button type="submit" name="document_status" value="Draft" class="btn btn-primary me-2">Save as Draft</button>
+                            <button type="submit" name="document_status" value="Pending" class="btn btn-success">Submit DPCR</button>
+                            <input type="hidden" name="save_dpcr" value="1">
+                        </div>
+                        <?php endif; ?>
+                        
+                        <!-- View Mode Actions -->
+                        <?php if ($action === 'view' && $record_id > 0): ?>
+                        <div class="mt-4 text-center">
+                            <?php if ($status === 'Draft'): ?>
+                                <a href="dpcr.php?action=edit&id=<?php echo $record_id; ?>" class="btn btn-warning"><i class="bi bi-pencil"></i> Edit DPCR</a>
+                            <?php endif; ?>
+                            <a href="records.php" class="btn btn-secondary">Done Viewing</a>
+                        </div>
+                        <?php endif; ?>
+
+                        <?php if ($action === 'new' || $action === 'edit'): // Close form if it was opened ?>
+                        </form>
+                        <?php endif; ?>
+
+                    <?php else: // Not a valid action for form/view, display "No DPCR found" message ?>
+                        <div class="text-center py-5">
+                            <p class="lead">No DPCR found for the current department or request.</p>
+                            <a href="dpcr.php?action=new" class="btn btn-lg btn-success">
+                                <i class="bi bi-plus-circle"></i> Create New DPCR
+                            </a>
+                        </div>
                     <?php endif; ?>
                 </div>
-                
-                <h4 class="mt-4 text-primary">
-                    I. Strategic Functions 
-                    <span id="strategic_weight" class="float-end"><?php echo $strategic_weight_display; ?></span>
-                </h4>
-                <div id="strategic_functions">
-                    <?php foreach ($strategic_entries as $entry): ?>
-                        <?php echo generateEntryHtml($entry, 'Strategic', $action); ?>
-                    <?php endforeach; ?>
+                <!-- Sent DPCR History Tab Pane -->
+                <div class="tab-pane fade <?php echo $history_tab_active ? 'show active' : ''; ?>" id="dpcr-history-tab">
+                    <div class="table-responsive">
+                        <table class="table table-hover">
+                             <thead>
+                                <tr>
+                                    <th>Period</th>
+                                    <th>Status</th>
+                                    <th>Date Updated</th>
+                                    <th>Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <?php if (empty($sent_dpcr_history)): ?>
+                                    <tr><td colspan="4" class="text-center">No sent DPCR records found.</td></tr>
+                                <?php else: ?>
+                                    <?php foreach ($sent_dpcr_history as $record): ?>
+                                    <tr>
+                                        <td><?php echo htmlspecialchars($record['period']); ?></td>
+                                        <td>
+                                            <?php 
+                                            $status = htmlspecialchars($record['document_status']);
+                                            $badge_class = 'bg-secondary';
+                                            if ($status === 'Pending' || $status === 'For Review') $badge_class = 'bg-warning text-dark';
+                                            if ($status === 'Approved') $badge_class = 'bg-success';
+                                            if ($status === 'For Revision') $badge_class = 'bg-danger';
+                                            if ($status === 'Distributed' || $status === 'In Progress' || $status === 'For Completion Review' || $status === 'Submitted') $badge_class = 'bg-info text-white';
+                                            ?>
+                                            <span class="badge <?php echo $badge_class; ?>"><?php echo $status; ?></span>
+                                        </td>
+                                        <td><?php echo date('M d, Y', strtotime($record['date_submitted'] ?? $record['date_created'])); ?></td>
+                                        <td>
+                                            <a href="dpcr.php?action=view&id=<?php echo $record['id']; ?>" class="btn btn-sm btn-outline-primary me-1"><i class="bi bi-eye"></i> View</a>
+                                            <?php if ($record['document_status'] == 'Draft' || $record['document_status'] == 'For Revision'): ?>
+                                                <a href="dpcr.php?action=edit&id=<?php echo $record['id']; ?>" class="btn btn-sm btn-outline-warning me-1"><i class="bi bi-pencil"></i> Edit</a>
+                                            <?php endif; ?>
+                                            <?php if ($record['document_status'] == 'Draft'): ?>
+                                                <a href="delete_record.php?id=<?php echo $record['id']; ?>" class="btn btn-sm btn-outline-danger" onclick="return confirm('Are you sure you want to delete this draft DPCR?');"><i class="bi bi-trash"></i> Delete</a>
+                                            <?php endif; ?>
+                                            <a href="print_record.php?id=<?php echo $record['id']; ?>" class="btn btn-sm btn-outline-info ms-1"><i class="bi bi-printer"></i> Print</a>
+                                        </td>
+                                    </tr>
+                                    <?php endforeach; ?>
+                                <?php endif; ?>
+                            </tbody>
+                        </table>
+                    </div>
                 </div>
-                <?php if ($action === 'new' || $action === 'edit'): ?>
-                <button type="button" class="btn btn-sm btn-success mb-4" id="add_strategic_entry">
-                    <i class="bi bi-plus-circle"></i> Add Strategic Output
-                </button>
-                <?php endif; ?>
-
-                <h4 class="mt-4 text-primary">
-                    II. Core Functions 
-                    <span id="core_weight" class="float-end"><?php echo $core_weight_display; ?></span>
-                </h4>
-                <div id="core_functions">
-                    <?php foreach ($core_entries as $entry): ?>
-                        <?php echo generateEntryHtml($entry, 'Core', $action); ?>
-                    <?php endforeach; ?>
-                </div>
-                <?php if ($action === 'new' || $action === 'edit'): ?>
-                <button type="button" class="btn btn-sm btn-success mb-4" id="add_core_entry">
-                    <i class="bi bi-plus-circle"></i> Add Core Output
-                </button>
-                <?php endif; ?>
-                
-                <!-- The Support Section: Visibility controlled by PHP on initial load and JS on change -->
-                <h4 class="mt-4 text-primary" id="support_title" style="display: <?php echo $support_display_style; ?>;">
-                    III. Support Functions <span class="float-end">(10%)</span>
-                </h4>
-                <div id="support_functions" style="display: <?php echo $support_display_style; ?>;">
-                    <?php 
-                    // This conditional ensures that if we are viewing a saved Type2 form, the data is shown.
-                    // If we are editing/new and it's Type2, it loads the default empty entry (handled above).
-                    if ($computation_type === 'Type2' || !empty($support_entries)):
-                        foreach ($support_entries as $entry): 
-                            echo generateEntryHtml($entry, 'Support', $action); 
-                        endforeach;
-                    endif;
-                    ?>
-                </div>
-                <?php if ($action === 'new' || $action === 'edit'): ?>
-                <button type="button" class="btn btn-sm btn-info mb-4" id="add_support_entry" style="display: <?php echo $support_display_style; ?>;">
-                    <i class="bi bi-plus-circle"></i> Add Support Output
-                </button>
-                <?php endif; ?>
-                
-                <?php if ($action === 'new' || $action === 'edit'): ?>
-                <div class="d-flex justify-content-between mt-4 border-top pt-3">
-                    <button type="submit" name="status" value="Draft" class="btn btn-primary me-2">Save as Draft</button>
-                    <button type="submit" name="status" value="Pending" class="btn btn-success">Submit DPCR</button>
-                    <input type="hidden" name="save_dpcr" value="1">
-                </div>
-                <?php endif; ?>
-                
-                <?php if ($action === 'view' && $record_id > 0): ?>
-                <div class="mt-4 text-center">
-                    <?php if ($status === 'Draft'): ?>
-                        <a href="dpcr.php?action=edit&id=<?php echo $record_id; ?>" class="btn btn-warning"><i class="bi bi-pencil"></i> Edit DPCR</a>
-                    <?php endif; ?>
-                    <a href="records.php" class="btn btn-secondary">Done Viewing</a>
-                </div>
-                <?php endif; ?>
-            </form>
+            </div>
         </div>
     </div>
 </div>
@@ -554,134 +713,118 @@ function generateEntryHtml($entry, $category, $action) {
 <script src="https://ajax.googleapis.com/ajax/libs/jquery/3.7.1/jquery.min.js"></script>
 
 <script>
-// JavaScript for dynamic row adding and removal and weight display
+// JavaScript for dynamic, flat form management
 $(document).ready(function() {
     
     // --- Computation Type Logic ---
     function updateComputationTypeDisplay() {
         var computationType = $('#computation_type').val();
         
-        console.log("DPCR Type changed to:", computationType);
-        
         if (computationType === 'Type2') {
-            // Weights change to 45% / 45% / 10%
             $('#strategic_weight').text('(45%)');
             $('#core_weight').text('(45%)');
-            
-            // Support section becomes visible
-            // Use .css('display', 'block') for explicit visibility
-            $('#support_functions').css('display', 'block');
-            $('#support_title').css('display', 'block');
-            $('#add_support_entry').css('display', 'block');
-            
-            console.log("-> Displaying Support section with 45/45/10 weights.");
-            
-            // If there are no entries in the Support section yet, add one empty row
-            if ($('#support_functions').children('.support-entry').length === 0) {
-                 // Add an empty entry template on first display for a new form
-                 if ($('#dpcrForm').attr('action').indexOf('action=new') > -1 || $('#dpcrForm').attr('action').indexOf('action=edit') > -1) {
-                     $('#support_functions').append(entryTemplate('Support'));
-                 }
+            $('#support_section').show();
+
+            // If there are no rows in the Support section yet, add one
+            if ($('#support_functions_container').children('.dpcr-row').length === 0) {
+                addRow('Support');
             }
             
         } else {
-            // Weights revert to 45% / 55% / (0%)
             $('#strategic_weight').text('(45%)');
             $('#core_weight').text('(55%)');
-            
-            // Support section is hidden
-            $('#support_functions').css('display', 'none');
-            $('#support_title').css('display', 'none');
-            $('#add_support_entry').css('display', 'none');
-            
-            console.log("-> Hiding Support section with 45/55 weights.");
+            $('#support_section').hide();
         }
     }
     
-    // Bind the function to the change event
-    $('#computation_type').on('change', function() {
-        updateComputationTypeDisplay();
-    });
+    $('#computation_type').on('change', updateComputationTypeDisplay);
+    updateComputationTypeDisplay(); // Initial call
     
-    // Initialize display on load
-    updateComputationTypeDisplay();
-    
-    // --- Dynamic Row Functions (using the PHP function structure) ---
-    const entryTemplate = (category) => {
-        const cat_prefix = category.toLowerCase();
-        // The HTML template includes the Commitment part and the Review part (which is visible in edit/new mode)
+    // --- TEMPLATES ---
+
+    const rowTemplate = (category, index) => {
+        const cat_lower = category.toLowerCase();
+        const name_prefix = `${cat_lower}[${index}]`;
         return `
-            <div class="row g-2 mb-4 p-3 border rounded shadow-sm ${cat_prefix}-entry">
-                <div class="col-md-3">
-                    <label class="form-label fw-bold">Major Final Output</label>
-                    <textarea class="form-control" name="${cat_prefix}_major_output[]" rows="3" required></textarea>
+        <div class="dpcr-row card card-body mb-4 shadow-sm border-start border-primary border-3">
+            <div class="row g-3">
+                <div class="col-md-12">
+                    <label class="form-label fw-bold text-primary">Major Final Output</label>
+                    <textarea class="form-control" name="${name_prefix}[major_output]" rows="2" required></textarea>
                 </div>
-                <div class="col-md-3">
-                    <label class="form-label fw-bold">Success Indicators</label>
-                    <textarea class="form-control" name="${cat_prefix}_success_indicators[]" rows="3" required></textarea>
+                <div class="col-md-6">
+                    <label class="form-label">Success Indicator</label>
+                    <textarea class="form-control" name="${name_prefix}[success_indicators]" rows="2" required></textarea>
                 </div>
                 <div class="col-md-2">
-                    <label class="form-label fw-bold">Budget</label>
-                    <input type="number" class="form-control" name="${cat_prefix}_budget[]" step="1">
+                    <label class="form-label">Budget</label>
+                    <input type="number" class="form-control" name="${name_prefix}[budget]" step="1">
                 </div>
                 <div class="col-md-3">
-                    <label class="form-label fw-bold">Accountable Person/Office</label>
-                    <input type="text" class="form-control" name="${cat_prefix}_accountable[]" required>
+                    <label class="form-label">Accountable</label>
+                    <input type="text" class="form-control" name="${name_prefix}[accountable]" required>
                 </div>
                 <div class="col-md-1 d-flex align-items-end">
-                    <button type="button" class="btn btn-danger btn-sm d-block w-100 remove-entry"><i class="bi bi-trash"></i> Remove</button>
+                    <button type="button" class="btn btn-danger btn-sm w-100 remove-dpcr-row"><i class="bi bi-trash"></i></button>
                 </div>
-                
-                <div class="col-12"><hr class="my-2"></div>
-                
+                <div class="col-12"><hr class="my-1"></div>
                 <div class="col-md-6">
-                    <label class="form-label fw-bold text-success">Actual Accomplishments</label>
-                    <textarea class="form-control" name="${cat_prefix}_actual_accomplishments[]" rows="3"></textarea>
+                    <label class="form-label text-success fw-bold">Actual Accomplishments</label>
+                    <textarea class="form-control" name="${name_prefix}[actual_accomplishments]" rows="2"></textarea>
                 </div>
-                
-                <div class="col-md-3">
-                    <label class="form-label fw-bold text-success">Ratings (Q/E/T)</label>
+                <div class="col-md-2">
+                    <label class="form-label text-success fw-bold">Ratings (Q/E/T)</label>
                     <div class="input-group">
-                        <input type="number" class="form-control" name="${cat_prefix}_q_rating[]" placeholder="Q" step="1" min="1" max="5">
-                        <input type="number" class="form-control" name="${cat_prefix}_e_rating[]" placeholder="E" step="1" min="1" max="5">
-                        <input type="number" class="form-control" name="${cat_prefix}_t_rating[]" placeholder="T" step="1" min="1" max="5">
+                        <input type="number" class="form-control" name="${name_prefix}[q_rating]" placeholder="Q" step="1" min="1" max="5">
+                        <input type="number" class="form-control" name="${name_prefix}[e_rating]" placeholder="E" step="1" min="1" max="5">
+                        <input type="number" class="form-control" name="${name_prefix}[t_rating]" placeholder="T" step="1" min="1" max="5">
                     </div>
                 </div>
-                
-                <div class="col-md-3">
-                    <label class="form-label fw-bold text-success">Remarks</label>
-                    <textarea class="form-control" name="${cat_prefix}_remarks[]" rows="3"></textarea>
+                <div class="col-md-4">
+                    <label class="form-label text-success fw-bold">Remarks</label>
+                    <textarea class="form-control" name="${name_prefix}[remarks]" rows="2"></textarea>
                 </div>
             </div>
-        `;
+        </div>`;
     };
 
-    // Add Strategic entry
-    $('#add_strategic_entry').click(function() {
-        $('#strategic_functions').append(entryTemplate('Strategic'));
-    });
+    // --- DYNAMIC ROW MANAGEMENT ---
 
-    // Add Core entry
-    $('#add_core_entry').click(function() {
-        $('#core_functions').append(entryTemplate('Core'));
-    });
-    
-    // Add Support entry
-    $('#add_support_entry').click(function() {
-        $('#support_functions').append(entryTemplate('Support'));
-    });
-    
-    // Remove entry
-    $(document).on('click', '.remove-entry', function() {
-        $(this).closest('.row').remove();
+    function addRow(category) {
+        const cat_lower = category.toLowerCase();
+        const container = $(`#${cat_lower}_functions_container`);
+        const index = container.children('.dpcr-row').length;
+        const new_row_html = rowTemplate(category, index);
+        container.append(new_row_html);
+    }
+
+    // Add row buttons
+    $('#add_strategic_row').click(() => addRow('Strategic'));
+    $('#add_core_row').click(() => addRow('Core'));
+    $('#add_support_row').click(() => addRow('Support'));
+
+    // Remove row button
+    $(document).on('click', '.remove-dpcr-row', function() {
+        const row = $(this).closest('.dpcr-row');
+        const container = row.parent();
+        row.remove();
+        
+        // Re-index remaining rows in this container
+        const category = container.attr('id').split('_')[0]; // e.g., strategic from strategic_functions_container
+        container.children('.dpcr-row').each(function(index) {
+            const name_prefix = `${category}[${index}]`;
+            $(this).find('[name]').each(function() {
+                const name = $(this).attr('name');
+                const new_name = name.replace(/^[a-z]+\[\d+\]/, name_prefix);
+                $(this).attr('name', new_name);
+            });
+        });
     });
 });
 </script>
 
-<?php
-// Close database connection
-$conn->close();
 
+<?php
 // Include footer
 include_once('includes/footer.php');
 

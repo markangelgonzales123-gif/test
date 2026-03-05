@@ -4,6 +4,9 @@ if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 
+// Database connection (centralized)
+require_once 'db_connect.php';
+
 // Check if user is accessing a protected page without being logged in
 $public_pages = ['index.php', 'register.php', 'forgot_password.php', 'reset_password.php'];
 $current_page = basename($_SERVER['PHP_SELF']);
@@ -47,7 +50,7 @@ $page_title = $page_title ?? "EPMS - City College of Angeles";
             top: 0;
             left: 0;
             bottom: 0;
-            z-index: 100;
+            z-index: 9999;
             overflow-y: auto;
         }
         
